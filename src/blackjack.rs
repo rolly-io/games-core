@@ -521,10 +521,12 @@ impl State {
                 });
             }
             KIND_INSURANCE => {
+                // Once insurance is answered, either way, the dealer peeks: a
+                // natural ends the round, and pays the insurance if it was taken.
                 let hole = Self::card_at(cards, 3);
                 let mut peek = self.dealer_cards.clone();
                 peek.push(hole);
-                if self.insurance_amount > 0 && get_hand_points(&peek) == POINTS_LIMIT {
+                if get_hand_points(&peek) == POINTS_LIMIT {
                     self.first.kind = KIND_STAND;
                     self.status = Status::Cashout;
                     self.kind = KIND_STAND;
@@ -896,6 +898,49 @@ mod tests {
             assert_eq!(r0[i], shoe_layout_code(i));
             assert_eq!(s0[i], shoe_layout_suit(i));
         }
+    }
+
+    /// Player 5+6 = 11 against a dealer ace over `hole`.
+    fn ace_up_deck(hole: u8) -> [u8; MAX_CARDS] {
+        let mut d = [0u8; MAX_CARDS];
+        d[..6].copy_from_slice(&[4, 5, 0, hole, 9, 9]);
+        d
+    }
+
+    #[test]
+    fn dealer_natural_ends_round_on_either_insurance_answer() {
+        let natural = ace_up_deck(12); // hole K → dealer A+K
+        let bet = 1_000_000;
+
+        let declined = replay_full(&natural, &[ACTION_INSURANCE_DECLINE], bet);
+        assert!(declined.is_finished, "declined insurance vs a natural ends the round");
+        assert_eq!(declined.total_staked, bet);
+        assert_eq!(declined.payout.win_amount, 0, "the base bet is lost");
+        assert_eq!(declined.dealer_cards, vec![0, 12]);
+        assert!(!declined.insurance_taken);
+
+        let accepted = replay_full(&natural, &[ACTION_INSURANCE_ACCEPT], bet);
+        assert!(accepted.is_finished);
+        assert_eq!(accepted.total_staked, bet + bet / 2);
+        assert_eq!(accepted.payout.win_amount, 3 * (bet / 2), "insurance pays 2:1");
+
+        // Nothing after the peek is played: a later DOUBLE stakes nothing.
+        let doubled = replay_full(&natural, &[ACTION_INSURANCE_DECLINE, ACTION_DOUBLE], bet);
+        assert_eq!(doubled.total_staked, bet);
+        assert_eq!(doubled.payout.win_amount, 0);
+    }
+
+    #[test]
+    fn declined_insurance_without_dealer_natural_plays_on() {
+        let no_natural = ace_up_deck(7); // hole 8 → dealer A+8
+        let bet = 1_000_000;
+
+        let declined = replay_full(&no_natural, &[ACTION_INSURANCE_DECLINE], bet);
+        assert!(!declined.is_finished, "the hand stays live");
+
+        let doubled = replay_full(&no_natural, &[ACTION_INSURANCE_DECLINE, ACTION_DOUBLE], bet);
+        assert!(doubled.is_finished);
+        assert_eq!(doubled.total_staked, 2 * bet);
     }
 
     #[test]
